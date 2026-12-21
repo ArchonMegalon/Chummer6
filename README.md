@@ -49,7 +49,7 @@ Start here if you just want the answer.
 Use the public participation path when you want to report a problem, flag confusing guide copy, or suggest a future improvement.
 
 - [Open the public participation page](https://chummer.run/participate)
-- [File a public issue](https://github.com/ArchonMegalon/Chummer6/issues)
+- [Report a desktop bug](https://github.com/ArchonMegalon/chummer6-ui/issues) in the public issue tracker. Keep [private details](feedback/README.md) out of reports.
 - Guided contribution is optional and still goes through review before anything lands.
 
 ## First contact
