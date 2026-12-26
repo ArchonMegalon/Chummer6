@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -61,6 +62,46 @@ def _iter_public_markdown() -> list[Path]:
     ]
 
 
+def _readme_failures(readme: str) -> list[str]:
+    failures: list[str] = []
+    required_readme = (
+        "# Chummer6",
+        "Build a Shadowrun runner",
+        "honest pitch",
+        "Start here if you just want the answer",
+        "[Download information](DOWNLOAD.md)",
+        "[Status](STATUS.md)",
+        "[From Chummer5a to Chummer6](FROM_CHUMMER5A_TO_CHUMMER6.md)",
+        "[Campaign tools](HORIZONS/README.md)",
+    )
+    for marker in required_readme:
+        if marker not in readme:
+            failures.append(f"README.md missing visitor-first marker: {marker}")
+
+    forbidden_readme = (
+        "# Chummer Public Guide",
+        "clear public proof",
+        "whole-product gold claim",
+        "generated.json",
+        "FINAL_CHUMMER6_DOCS_GENERATION_VERDICT",
+        "Guide fit",
+        "Short answers",
+    )
+    for marker in forbidden_readme:
+        if marker.lower() in readme.lower():
+            failures.append(f"README.md contains internal marker: {marker}")
+
+    for target in ("DOWNLOAD.md", "FROM_CHUMMER5A_TO_CHUMMER6.md"):
+        links = re.findall(
+            rf"\[[^\]]+\]\(\s*(?:\./)?{re.escape(target)}(?:#[^\s)]*)?\s*\)",
+            readme,
+            re.IGNORECASE,
+        )
+        if len(links) != 1:
+            failures.append(f"README.md must have one link to {target}")
+    return failures
+
+
 def main() -> int:
     failures: list[str] = []
     root_files = {path.name for path in ROOT.iterdir() if path.is_file()}
@@ -88,39 +129,13 @@ def main() -> int:
                 failures.append(f"{relative_path} contains internal/public-guide marker: {marker}")
 
     readme = _read("README.md")
+    failures.extend(_readme_failures(readme))
     start_here = _read("START_HERE.md")
     horizons = _read("HORIZONS/README.md")
     onramp = _read("ONRAMP.md")
     runner_passport = _read("RUNNER_PASSPORT.md")
     living_world = _read("LIVING_WORLD.md")
     newsroom = _read("BLACK_LEDGER_NEWSROOM.md")
-
-    required_readme = (
-        "# Chummer6",
-        "Build a Shadowrun runner",
-        "honest pitch",
-        "Start here if you just want the answer",
-        "[Download](DOWNLOAD.md)",
-        "[Status](STATUS.md)",
-        "[From Chummer5a to Chummer6](FROM_CHUMMER5A_TO_CHUMMER6.md)",
-        "[Campaign tools](HORIZONS/README.md)",
-    )
-    for marker in required_readme:
-        if marker not in readme:
-            failures.append(f"README.md missing visitor-first marker: {marker}")
-
-    forbidden_readme = (
-        "# Chummer Public Guide",
-        "clear public proof",
-        "whole-product gold claim",
-        "generated.json",
-        "FINAL_CHUMMER6_DOCS_GENERATION_VERDICT",
-        "Guide fit",
-        "Short answers",
-    )
-    for marker in forbidden_readme:
-        if marker.lower() in readme.lower():
-            failures.append(f"README.md contains internal marker: {marker}")
 
     if "## I want to try it" not in start_here:
         failures.append("START_HERE.md does not lead with the try-it-now user path")

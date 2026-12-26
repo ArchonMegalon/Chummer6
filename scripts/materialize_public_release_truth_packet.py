@@ -105,6 +105,52 @@ def _release_publication_facets(
     }
 
 
+def document_release_status_lines(
+    packet: dict[str, object], decision_status: str,
+) -> tuple[str, ...]:
+    """Qualify legacy publication facts without promoting a review decision."""
+    if decision_status not in ALLOWED_RELEASE_DECISION_STATUSES:
+        raise ValueError("document release status requires a known release decision")
+    release_status = str(packet.get("release_status") or "").strip()
+    published_line = str(packet.get("published_line") or "").strip()
+    if decision_status != "review_required":
+        return tuple(line for line in (
+            published_line,
+            f"- Release status: {release_status}." if release_status else "",
+        ) if line)
+
+    # Historical bound packets predate the four explicit publication facets.
+    # Their publication date/status describe metadata, not approved downloads.
+    status_slug = _release_status_slug(packet.get("release_status_slug") or release_status)
+    published_at = str(packet.get("published_at") or "").strip()
+    expected_published_line = (
+        f"Published: {published_at}." if published_at and status_slug == "published" else ""
+    )
+    if published_line != expected_published_line:
+        raise ValueError("release truth packet publication date drifted from its metadata status")
+    candidate_line = (
+        f"Candidate metadata published: {published_at}."
+        if expected_published_line else ""
+    )
+    facets = _release_publication_facets(status_slug, decision_status, [])
+    expected_fields = {
+        **facets,
+        "candidate_metadata_published_at": published_at,
+        "candidate_metadata_published_line": candidate_line,
+    }
+    for field, expected in expected_fields.items():
+        if field in packet and packet[field] != expected:
+            raise ValueError(f"release truth packet {field} drifted from its release facts")
+    return tuple(line for line in (
+        f"- Candidate metadata published: {published_at}." if candidate_line else "",
+        "- Candidate metadata: Published." if facets["candidate_metadata_status"] == "published"
+        else "- Candidate metadata: Not published.",
+        "- Artifact review: Under review.",
+        "- Public download handoff: Withheld.",
+        "- Product preview approval: Not granted.",
+    ) if line)
+
+
 def _platform_key(value: object) -> str:
     cleaned = str(value or "").strip().lower()
     if "windows" in cleaned or cleaned.startswith("win"):
@@ -238,6 +284,17 @@ def _shelf_truth_line(status: object, available_platforms: list[str]) -> str:
     return "No public downloads are posted right now."
 
 
+def readme_release_status_line(decision_status: str, shelf_truth_line: str) -> str:
+    """Keep the entry page brief without widening the release decision."""
+    if decision_status not in ALLOWED_RELEASE_DECISION_STATUSES:
+        raise ValueError("README release status requires a known release decision")
+    if decision_status == "review_required":
+        return "Public downloads are on hold while release review is open."
+    if not shelf_truth_line.strip():
+        raise ValueError("README release status requires the current shelf status")
+    return shelf_truth_line
+
+
 def _missing_installer_lane_line(missing_platforms: list[str]) -> str:
     if not missing_platforms:
         return "Normal installers are available on the desktop platforms that are currently offered."
@@ -361,6 +418,12 @@ def build_packet(
     gold_supported = _gold_supported_release(release_payload, available_platforms, authority)
     decision_status = str(authority.get("releaseDecisionStatus") or "").strip().lower()
     review_required = decision_status == "review_required"
+    if review_required:
+        shelf_truth_line = (
+            f"{_english_join(available_platforms)} artifact metadata is listed for review; download handoff is withheld."
+            if available_platforms
+            else "No public desktop download is listed while release review is open."
+        )
     publication_facets = _release_publication_facets(status_slug, decision_status, artifacts)
     raw_primary_heads = authority.get("primaryHeadByPlatform")
     raw_primary_heads = raw_primary_heads if isinstance(raw_primary_heads, dict) else {}
@@ -455,6 +518,7 @@ def build_packet(
             if gold_supported
             else "The core app is usable. The remaining work is desktop parity, installer polish, update polish, and deeper table continuity."
         ),
+        "readme_status_line": readme_release_status_line(decision_status, shelf_truth_line),
         "release_decision_status": decision_status,
         "release_posture": decision_status,
         "review_required_banner": (
@@ -467,13 +531,7 @@ def build_packet(
         "release_verification_summary": _release_verification_summary(release_payload),
         "required_platforms": required_platforms,
         "rollout_state": str(release_payload.get("rolloutState") or "").strip(),
-        "shelf_truth_line": (
-            f"{_english_join(available_platforms)} artifact metadata is listed for review; download handoff is withheld."
-            if review_required and available_platforms
-            else "No public desktop download is listed while release review is open."
-            if review_required
-            else shelf_truth_line
-        ),
+        "shelf_truth_line": shelf_truth_line,
         "served_mirror": served_mirror,
         "short_release_summary": (
             f"Use the files linked on [Download](DOWNLOAD.md). The current {platform_scope} shelf is the supported release; platforms not listed there remain outside this release scope."
@@ -527,6 +585,7 @@ def build_unbound_review_packet(
         "published_at": "",
         "published_line": "",
         "quality_gap_line": "Release review is required. Stable and gold labels remain paused until downloads and public routes agree.",
+        "readme_status_line": readme_release_status_line("review_required", ""),
         "release_decision_status": "review_required",
         "release_posture": "review_required",
         "release_status": "Review required",

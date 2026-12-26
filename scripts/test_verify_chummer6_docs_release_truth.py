@@ -4,10 +4,12 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "verify_chummer6_docs_release_truth.py"
@@ -15,6 +17,14 @@ SPEC = importlib.util.spec_from_file_location("verify_chummer6_docs_release_trut
 assert SPEC and SPEC.loader
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
+
+FIRST_IMPRESSION_SPEC = importlib.util.spec_from_file_location(
+    "verify_public_guide_first_impression_module",
+    SCRIPT_PATH.with_name("verify_public_guide_first_impression.py"),
+)
+assert FIRST_IMPRESSION_SPEC and FIRST_IMPRESSION_SPEC.loader
+FIRST_IMPRESSION = importlib.util.module_from_spec(FIRST_IMPRESSION_SPEC)
+FIRST_IMPRESSION_SPEC.loader.exec_module(FIRST_IMPRESSION)
 
 
 class DocsReleaseTruthVerifierTests(unittest.TestCase):
@@ -52,7 +62,9 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             ),
             "desktop_pick_line": "If you see both desktop apps, start with Avalonia.",
             "published_line": "Published: June 21, 2026 at 5:53 UTC.",
+            "published_at": "June 21, 2026 at 5:53 UTC",
             "release_status": "Published",
+            "release_status_slug": "published",
             "release_verification_summary": "This release covers installs and recovery.",
             "known_issue_summary": "No current download blocker is listed for these installers.",
             "linux_source_build_gate": {
@@ -78,6 +90,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             "missing_installer_lane_line": missing_installer_lane_line,
             "architecture_scope_line": architecture_scope_line,
             "review_required_banner": review_banner,
+            "readme_status_line": MODULE.readme_release_status_line(decision_status, shelf_truth_line),
         }
         (root / "CHUMMER6_PUBLIC_RELEASE_TRUTH_PACKET.generated.json").write_text(
             json.dumps(packet, indent=2) + "\n",
@@ -86,24 +99,36 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
         (root / "README.md").write_text(
             "\n".join(
                 [
-                    "# Readme",
+                    "# Chummer6",
+                    "Build a Shadowrun runner.",
                     "If you are here to decide whether this is worth your time, the honest pitch is simple.",
                     "## Start here if you just want the answer",
-                    *([review_banner] if review_banner else []),
-                    packet["shelf_truth_line"],
-                    packet["short_release_summary"],
-                    packet["desktop_pick_line"],
+                    packet["readme_status_line"],
+                    "[Download information](DOWNLOAD.md)",
+                    "[Status](STATUS.md)",
+                    "[From Chummer5a to Chummer6](FROM_CHUMMER5A_TO_CHUMMER6.md)",
+                    "[Campaign tools](HORIZONS/README.md)",
                 ]
             ),
             encoding="utf-8",
+        )
+        publication_rows = (
+            [
+                "- Candidate metadata published: June 21, 2026 at 5:53 UTC.",
+                "- Candidate metadata: Published.",
+                "- Artifact review: Under review.",
+                "- Public download handoff: Withheld.",
+                "- Product preview approval: Not granted.",
+            ]
+            if decision_status == "review_required"
+            else [packet["published_line"], f"- Release status: {packet['release_status']}."]
         )
         (root / "STATUS.md").write_text(
             "\n".join(
                 [
                     "# Status",
                     *([review_banner] if review_banner else []),
-                    packet["published_line"],
-                    f"- Release status: {packet['release_status']}.",
+                    *publication_rows,
                     packet["shelf_truth_line"],
                     packet["architecture_scope_line"],
                     packet["missing_installer_lane_line"],
@@ -121,8 +146,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
                         if decision_status == "review_required"
                         else MODULE._download_opening(available_platforms)
                     ),
-                    packet["published_line"],
-                    f"- Release status: {packet['release_status']}.",
+                    *publication_rows,
                     packet["shelf_truth_line"],
                     "Downloads are served from chummer.run.",
                     packet["release_verification_summary"],
@@ -139,8 +163,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
                 [
                     "# Current status",
                     *([review_banner] if review_banner else []),
-                    packet["published_line"],
-                    f"- Release status: {packet['release_status']}.",
+                    *publication_rows,
                     packet["shelf_truth_line"],
                     packet["architecture_scope_line"],
                     packet["release_verification_summary"],
@@ -156,6 +179,233 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
         if migration_wait_line:
             migration_rows.append(migration_wait_line)
         (root / "FROM_CHUMMER5A_TO_CHUMMER6.md").write_text("\n".join(migration_rows), encoding="utf-8")
+
+    def _write_entry_fixture(self, root: Path, decision_status: str) -> None:
+        review_required = decision_status == "review_required"
+        self._write_fixture(
+            root,
+            shelf_truth_line=(
+                "Windows and Linux artifact metadata is listed for review; download handoff is withheld."
+                if review_required else "Windows and Linux downloads are posted."
+            ),
+            available_platforms=["Windows", "Linux"],
+            missing_platforms=[],
+            missing_installer_lane_line="Normal installers are available on every promised desktop platform.",
+            architecture_scope_line="Desktop artifact metadata is recorded for Windows and Linux.",
+            download_warning_line="Check the download information before switching.",
+            migration_preview_line=(
+                "Do not switch based on this guide yet; artifact metadata is inspectable, "
+                "but download handoff remains withheld."
+                if review_required else "Today you can try the current builds on Windows and Linux."
+            ),
+            decision_status=decision_status,
+            review_banner="Release review required." if review_required else "",
+        )
+
+    def _verify_entry_fixture(self, root: Path) -> None:
+        with patch.multiple(
+            MODULE,
+            REPO_ROOT=root,
+            PACKET_PATH=root / "CHUMMER6_PUBLIC_RELEASE_TRUTH_PACKET.generated.json",
+            README_PATH=root / "README.md",
+            STATUS_PATH=root / "STATUS.md",
+            DOWNLOAD_PATH=root / "DOWNLOAD.md",
+            MIGRATION_PATH=root / "FROM_CHUMMER5A_TO_CHUMMER6.md",
+        ):
+            MODULE._verify_document_content()
+
+    def test_concise_readme_accepts_withheld_preview_and_stable_states(self) -> None:
+        for decision in ("review_required", "preview_ready", "stable_ready"):
+            with self.subTest(decision=decision), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                self._write_entry_fixture(root, decision)
+                self._verify_entry_fixture(root)
+                readme = (root / "README.md").read_text(encoding="utf-8")
+                self.assertEqual(FIRST_IMPRESSION._readme_failures(readme), [])
+                # The concise copy also works with packets predating the new field.
+                packet_path = root / "CHUMMER6_PUBLIC_RELEASE_TRUTH_PACKET.generated.json"
+                packet = json.loads(packet_path.read_text(encoding="utf-8"))
+                packet.pop("readme_status_line")
+                packet_path.write_text(json.dumps(packet), encoding="utf-8")
+                self._verify_entry_fixture(root)
+
+    def test_readme_rejects_duplicate_status_and_old_detailed_release_blocks(self) -> None:
+        for decision in ("review_required", "preview_ready", "stable_ready"):
+            for field in ("readme_status_line", "short_release_summary", "desktop_pick_line"):
+                with self.subTest(decision=decision, field=field), tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    self._write_entry_fixture(root, decision)
+                    packet = json.loads(
+                        (root / "CHUMMER6_PUBLIC_RELEASE_TRUTH_PACKET.generated.json").read_text(encoding="utf-8")
+                    )
+                    readme_path = root / "README.md"
+                    readme_path.write_text(
+                        readme_path.read_text(encoding="utf-8") + "\n" + packet[field], encoding="utf-8"
+                    )
+                    with self.assertRaisesRegex(ValueError, "one release status|repeats detailed release copy"):
+                        self._verify_entry_fixture(root)
+
+    def test_available_readme_rejects_stale_withheld_or_wrong_platform_status(self) -> None:
+        for decision in ("preview_ready", "stable_ready"):
+            for stale_copy in (
+                "Public downloads are on hold while release review is open.",
+                "Today: Release review required.",
+                "Windows artifact metadata is listed for review; download handoff is withheld.",
+                "Windows downloads are posted.",
+            ):
+                with self.subTest(decision=decision, copy=stale_copy), tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    self._write_entry_fixture(root, decision)
+                    readme_path = root / "README.md"
+                    original = readme_path.read_text(encoding="utf-8")
+                    readme_path.write_text(original + "\n" + stale_copy, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "stale or repeated|missing required"):
+                        self._verify_entry_fixture(root)
+                    readme_path.write_text(
+                        original.replace("Windows and Linux downloads are posted.", stale_copy), encoding="utf-8"
+                    )
+                    with self.assertRaisesRegex(ValueError, "missing required"):
+                        self._verify_entry_fixture(root)
+
+    def test_readme_projection_cannot_override_the_release_decision(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._write_entry_fixture(root, "review_required")
+            packet_path = root / "CHUMMER6_PUBLIC_RELEASE_TRUTH_PACKET.generated.json"
+            packet = json.loads(packet_path.read_text(encoding="utf-8"))
+            packet["readme_status_line"] = "Windows and Linux downloads are posted."
+            packet_path.write_text(json.dumps(packet), encoding="utf-8")
+            readme_path = root / "README.md"
+            readme_path.write_text(
+                readme_path.read_text(encoding="utf-8").replace(
+                    "Public downloads are on hold while release review is open.", packet["readme_status_line"]
+                ), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "README status drifted"):
+                self._verify_entry_fixture(root)
+
+    def test_review_readme_rejects_unsupported_availability_and_download_handoffs(self) -> None:
+        for extra in (
+            "Windows and Linux downloads are available.",
+            "[Download now](https://chummer.run/downloads)",
+            "[Builds](https://github.com/ArchonMegalon/chummer6-ui/releases)",
+            "Gold-supported release",
+        ):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                self._write_entry_fixture(root, "review_required")
+                readme_path = root / "README.md"
+                readme_path.write_text(readme_path.read_text(encoding="utf-8") + "\n" + extra, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "availability claim|download handoff|acquisition|stable_ready"):
+                    self._verify_entry_fixture(root)
+
+    def test_preview_readme_cannot_append_a_gold_supported_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._write_entry_fixture(root, "preview_ready")
+            readme_path = root / "README.md"
+            readme_path.write_text(
+                readme_path.read_text(encoding="utf-8") + "\nGold-supported release", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "stable_ready"):
+                self._verify_entry_fixture(root)
+
+    def test_first_impression_rejects_duplicate_download_and_migration_routes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            self._write_entry_fixture(root, "review_required")
+            readme = (root / "README.md").read_text(encoding="utf-8")
+            for duplicate, target in (
+                ("[Download builds](DOWNLOAD.md)", "DOWNLOAD.md"),
+                ("[Download](./DOWNLOAD.md#installers)", "DOWNLOAD.md"),
+                ("[Moving from Chummer5a](FROM_CHUMMER5A_TO_CHUMMER6.md)", "FROM_CHUMMER5A_TO_CHUMMER6.md"),
+            ):
+                with self.subTest(duplicate=duplicate):
+                    self.assertIn(
+                        f"README.md must have one link to {target}",
+                        FIRST_IMPRESSION._readme_failures(readme + "\n" + duplicate),
+                    )
+            self.assertTrue(FIRST_IMPRESSION._readme_failures(readme.replace("[Download information]", "[Download]")))
+
+    def test_checked_in_readme_keeps_the_human_opening_and_issue_destination(self) -> None:
+        readme = (SCRIPT_PATH.parents[1] / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(FIRST_IMPRESSION._readme_failures(readme), [])
+        self.assertIn("https://github.com/ArchonMegalon/chummer6-ui/issues", readme)
+        self.assertIn("see why the numbers changed, and keep game night moving", readme)
+
+    def _copy_checkout_fixture(self, root: Path) -> dict[str, object]:
+        checkout = SCRIPT_PATH.parents[1]
+        for relative in (
+            "README.md", "STATUS.md", "DOWNLOAD.md", "NOW/current-status.md",
+            "FROM_CHUMMER5A_TO_CHUMMER6.md",
+        ):
+            destination = root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(checkout / relative, destination)
+        packet_path = root / "CHUMMER6_PUBLIC_RELEASE_TRUTH_PACKET.generated.json"
+        shutil.copyfile(
+            checkout / ".guide-internal/receipts" / packet_path.name, packet_path,
+        )
+        packet = json.loads(packet_path.read_text(encoding="utf-8"))
+        self.assertEqual(packet["authority"]["releaseDecisionStatus"], "review_required")
+        return packet
+
+    def test_checked_in_public_guide_matches_release_truth_packet(self) -> None:
+        MODULE._verify_document_content()
+
+    def test_checked_in_review_docs_reject_false_publication_and_approval(self) -> None:
+        for relative in (
+            "README.md", "STATUS.md", "DOWNLOAD.md", "NOW/current-status.md",
+            "FROM_CHUMMER5A_TO_CHUMMER6.md",
+        ):
+            for claim in (
+                "- Release status: Published.",
+                "Published: August 11, 2026 at 4:00 UTC.",
+                "- Candidate metadata: Not published.",
+                "- Artifact review: Passed.",
+                "- Public download handoff: Enabled.",
+                "- Product preview approval: Granted.",
+            ):
+                with self.subTest(page=relative, claim=claim), tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    self._copy_checkout_fixture(root)
+                    path = root / relative
+                    path.write_text(path.read_text(encoding="utf-8") + "\n" + claim + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "conflicting publication status|stale or repeated"):
+                        self._verify_entry_fixture(root)
+
+    def test_checked_in_review_docs_reject_stale_candidate_dates(self) -> None:
+        for relative in ("STATUS.md", "DOWNLOAD.md", "NOW/current-status.md"):
+            for append in (False, True):
+                with self.subTest(page=relative, append=append), tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    packet = self._copy_checkout_fixture(root)
+                    path = root / relative
+                    content = path.read_text(encoding="utf-8")
+                    current_line = f"- Candidate metadata published: {packet['published_at']}."
+                    self.assertIn(current_line, content)
+                    stale_line = "- Candidate metadata published: January 1, 2000 at 0:00 UTC."
+                    content = content + "\n" + stale_line if append else content.replace(current_line, stale_line)
+                    path.write_text(content, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "missing required|conflicting publication status"):
+                        self._verify_entry_fixture(root)
+
+    def test_available_docs_still_require_the_release_publication_date(self) -> None:
+        for decision in ("preview_ready", "stable_ready"):
+            for relative in ("STATUS.md", "DOWNLOAD.md", "NOW/current-status.md"):
+                with self.subTest(decision=decision, page=relative), tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    self._write_entry_fixture(root, decision)
+                    path = root / relative
+                    path.write_text(
+                        path.read_text(encoding="utf-8").replace(
+                            "Published: June 21, 2026 at 5:53 UTC.",
+                            "Candidate metadata published: June 21, 2026 at 5:53 UTC.",
+                        ),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(ValueError, "missing required"):
+                        self._verify_entry_fixture(root)
 
     def test_main_accepts_available_platforms_key(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
