@@ -24,8 +24,43 @@ assert SPEC and SPEC.loader
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+SNAPSHOT_NOTICE = (
+    "> This guide describes a reviewed snapshot. For separately listed previews and their "
+    "checksums, use [official downloads](https://chummer.run/downloads). Always match the "
+    "checksum to the exact build."
+)
+
 
 class VerifyPublicDownloadsMatchRegistryTests(unittest.TestCase):
+    def test_checked_in_download_matrix_matches_the_local_packet(self) -> None:
+        # This checks the generated document against its frozen inputs. The
+        # release workflow separately authenticates the Registry snapshot.
+        packet = REPO_ROOT / ".guide-internal/receipts/CHUMMER6_PUBLIC_RELEASE_TRUTH_PACKET.generated.json"
+        authority = json.loads(packet.read_text(encoding="utf-8"))["authority"]
+        MODULE._verify_download_artifacts(
+            (REPO_ROOT / "DOWNLOAD.md").read_text(encoding="utf-8"),
+            authority,
+            authority["artifacts"],
+            review_required=MODULE._authority_requires_review(authority),
+        )
+
+    def test_review_route_cannot_be_clickable_or_listed_twice(self) -> None:
+        route = "/downloads/install/avalonia-win-x64-installer"
+        literal = f"- Withheld route `{route}`"
+        for variant in (
+            f"- Withheld route [Open](https://chummer.run{route})",
+            f"- Withheld route [Open]({route})",
+            literal + "\n" + literal,
+        ):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as temp_dir:
+                root, authority = self._write_fixture(Path(temp_dir), decision_status="review_required")
+                path = root / "DOWNLOAD.md"
+                original = path.read_text(encoding="utf-8")
+                self.assertIn(literal, original)
+                path.write_text(original.replace(literal, variant), encoding="utf-8")
+                with self._module_paths(root), self.assertRaisesRegex(ValueError, "download handoff|duplicate"):
+                    MODULE.main(self._args(authority, "review_required"))
+
     def _write_fixture(self, root: Path, *, decision_status: str = "preview_ready"):
         authority = write_authority_fixture(
             root / "authority",
@@ -68,21 +103,23 @@ class VerifyPublicDownloadsMatchRegistryTests(unittest.TestCase):
             encoding="utf-8",
         )
         download_text = (
-            """# Download
+            f"""# Download
+
+{SNAPSHOT_NOTICE}
 
 Linux and Windows artifact metadata is listed for review on `chummer.run`; download handoff is withheld.
 
-## Release review
+## Reviewed candidate snapshot
 
 - Linux and Windows artifact metadata is listed for review; download handoff is withheld.
 
-## Current build matrix
+## Reviewed snapshot build matrix
 
 ### Windows
 
 - Windows x64 installer.
 - status: Listed for review; download handoff is withheld.
-- Review route (currently withheld): [Inspect route](https://chummer.run/downloads/install/avalonia-win-x64-installer)
+- Withheld route `/downloads/install/avalonia-win-x64-installer`
 - Size: 2.6 MiB (2734106 bytes)
 - Access: Listed for review; download handoff withheld.
 
@@ -90,13 +127,13 @@ Linux and Windows artifact metadata is listed for review on `chummer.run`; downl
 
 - Linux x64 installer.
 - status: Listed for review; download handoff is withheld.
-- Review route (currently withheld): [Inspect route](https://chummer.run/downloads/install/avalonia-linux-x64-installer)
+- Withheld route `/downloads/install/avalonia-linux-x64-installer`
 - Size: 35.3 MiB (37024862 bytes)
 - Access: Listed for review; download handoff withheld.
 
 ### macOS
 
-- There is no public macOS download today.
+- There is no public macOS download in this reviewed snapshot.
 
 ## SHA256
 
@@ -146,6 +183,7 @@ Linux and Windows artifact metadata is listed for review on `chummer.run`; downl
             "\n".join(
                 [
                     "# Status",
+                    *([SNAPSHOT_NOTICE, "## Reviewed candidate snapshot"] if review_required else []),
                     packet["shelf_truth_line"],
                     packet["architecture_scope_line"],
                     packet["missing_installer_lane_line"],
@@ -216,6 +254,84 @@ Linux and Windows artifact metadata is listed for review on `chummer.run`; downl
                 "availability claim",
             ):
                 MODULE.main(self._args(authority, "review_required"))
+
+    def test_review_snapshot_headings_preserve_exact_artifact_checks(self) -> None:
+        for heading in (
+            "## Current build matrix",
+            "## Reviewed snapshot build matrix",
+            "## Reviewed candidate snapshot build matrix",
+            "## Snapshot build matrix",
+        ):
+            with self.subTest(heading=heading), tempfile.TemporaryDirectory() as temp_dir:
+                docs_root, authority = self._write_fixture(Path(temp_dir), decision_status="review_required")
+                download = docs_root / "DOWNLOAD.md"
+                download.write_text(
+                    download.read_text(encoding="utf-8").replace("## Reviewed snapshot build matrix", heading),
+                    encoding="utf-8",
+                )
+                with self._module_paths(docs_root):
+                    self.assertEqual(MODULE.main(self._args(authority, "review_required")), 0)
+
+    def test_review_notice_does_not_authorize_artifact_changes(self) -> None:
+        for old, new, error in (
+            ("2734106 bytes", "2734107 bytes", "size"),
+            (
+                "5c8518f0f7f24b3f7101ff6fcea0fe33f012b4dfb03704f5bdf0067571f2d70b",
+                "f" * 64,
+                "SHA256",
+            ),
+            (
+                "/downloads/install/avalonia-win-x64-installer",
+                "/downloads/install/another-build",
+                "publicInstallRoute",
+            ),
+            (
+                "status: Listed for review; download handoff is withheld.",
+                "status: Approved for public download.",
+                "status",
+            ),
+            (
+                "Access: Listed for review; download handoff withheld.",
+                "Access: Public download.",
+                "availability claim",
+            ),
+        ):
+            with self.subTest(change=new), tempfile.TemporaryDirectory() as temp_dir:
+                docs_root, authority = self._write_fixture(Path(temp_dir), decision_status="review_required")
+                download = docs_root / "DOWNLOAD.md"
+                download.write_text(download.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+                with self._module_paths(docs_root), self.assertRaisesRegex(ValueError, error):
+                    MODULE.main(self._args(authority, "review_required"))
+
+    def test_review_registry_reader_requires_snapshot_notices_and_scoped_candidate_copy(self) -> None:
+        for relative in ("DOWNLOAD.md", "STATUS.md"):
+            for old, new, error in (
+                (SNAPSHOT_NOTICE, "", "snapshot notice"),
+                (SNAPSHOT_NOTICE, SNAPSHOT_NOTICE + "\n" + SNAPSHOT_NOTICE, "snapshot notice"),
+                ("## Reviewed candidate snapshot", "## Current release", "outside a snapshot section"),
+            ):
+                with self.subTest(page=relative, change=new), tempfile.TemporaryDirectory() as temp_dir:
+                    docs_root, authority = self._write_fixture(Path(temp_dir), decision_status="review_required")
+                    path = docs_root / relative
+                    path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+                    with self._module_paths(docs_root), self.assertRaisesRegex(ValueError, error):
+                        MODULE.main(self._args(authority, "review_required"))
+
+    def test_review_macos_absence_is_limited_to_the_snapshot(self) -> None:
+        for replacement in (
+            "There is no public macOS download today.",
+            "There is no public macOS download.",
+        ):
+            with self.subTest(copy=replacement), tempfile.TemporaryDirectory() as temp_dir:
+                docs_root, authority = self._write_fixture(Path(temp_dir), decision_status="review_required")
+                download = docs_root / "DOWNLOAD.md"
+                download.write_text(
+                    download.read_text(encoding="utf-8").replace(
+                        "There is no public macOS download in this reviewed snapshot.", replacement,
+                    ), encoding="utf-8",
+                )
+                with self._module_paths(docs_root), self.assertRaisesRegex(ValueError, "today|missing required"):
+                    MODULE.main(self._args(authority, "review_required"))
 
     def test_main_accepts_stable_routes_without_exposing_immutable_file_names(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

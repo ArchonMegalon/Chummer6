@@ -1,10 +1,12 @@
 # Current status
 
-This is the short current-state page for release crawlers and readers who want the answer without touring the full guide.
+> This guide describes a reviewed snapshot. For separately listed previews and their checksums, use [official downloads](https://chummer.run/downloads). Always match the checksum to the exact build.
 
-Release review required. Public availability claims remain paused until one immutable snapshot converges.
+This page summarizes the guide's reviewed release snapshot.
 
-## Today
+Reviewed snapshot: Release review required. Public availability claims remain paused until one immutable snapshot converges.
+
+## Reviewed candidate snapshot
 
 - Product state: Release review required.
 - Candidate metadata: Published.

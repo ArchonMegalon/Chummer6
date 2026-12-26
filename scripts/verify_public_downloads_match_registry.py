@@ -15,6 +15,12 @@ try:
         require_authority_match,
         resolve_release_authority,
     )
+    from public_guide_review_copy import (
+        BUILD_MATRIX_HEADING,
+        REVIEW_MACOS_ABSENCE_LINE,
+        verify_review_snapshot_copy,
+        verify_review_snapshot_section,
+    )
 except ModuleNotFoundError:  # Imported as scripts.verify_public_downloads_match_registry in tests.
     from scripts.public_release_authority import (
         ALLOWED_RELEASE_DECISION_STATUSES,
@@ -23,6 +29,12 @@ except ModuleNotFoundError:  # Imported as scripts.verify_public_downloads_match
         authority_platform_ids,
         require_authority_match,
         resolve_release_authority,
+    )
+    from scripts.public_guide_review_copy import (
+        BUILD_MATRIX_HEADING,
+        REVIEW_MACOS_ABSENCE_LINE,
+        verify_review_snapshot_copy,
+        verify_review_snapshot_section,
     )
 
 
@@ -236,17 +248,17 @@ def _size_bytes_from_line(value: str) -> int:
     raise ValueError(f"Could not parse byte size from: {value!r}")
 
 
-def _parse_download_artifacts(download_text: str) -> list[dict[str, object]]:
+def _parse_download_artifacts(download_text: str, *, review_required: bool = False) -> list[dict[str, object]]:
     lines = download_text.splitlines()
     artifacts: list[dict[str, object]] = []
     in_matrix = False
     current_platform = ""
     current_artifact: dict[str, object] | None = None
     for line in lines:
-        if line == "## Current build matrix":
+        if BUILD_MATRIX_HEADING.fullmatch(line):
             in_matrix = True
             continue
-        if in_matrix and line.startswith("## ") and line != "## Current build matrix":
+        if in_matrix and line.startswith("## "):
             break
         if not in_matrix:
             continue
@@ -261,15 +273,19 @@ def _parse_download_artifacts(download_text: str) -> list[dict[str, object]]:
         if body.startswith("There is no public "):
             current_artifact = None
             continue
-        if body.startswith("Download: ") or body.startswith(
-            "Review route (currently withheld): "
-        ):
-            if current_artifact is None:
-                raise ValueError("DOWNLOAD.md contains a download URL before an artifact label")
-            match = re.search(r"\]\(([^)]+)\)\s*$", body)
-            if not match:
-                raise ValueError(f"DOWNLOAD.md could not parse download URL from {body!r}")
-            current_artifact["downloadUrl"] = match.group(1).strip()
+        if body.startswith(("Download: ", "Withheld route ")):
+            if current_artifact is None or "downloadUrl" in current_artifact:
+                raise ValueError("DOWNLOAD.md has a duplicate or misplaced download URL")
+            if review_required:
+                match = re.fullmatch(r"Withheld route `(/downloads/install/[A-Za-z0-9._-]+)`", body)
+                if not match:
+                    raise ValueError("DOWNLOAD.md must identify the withheld publicInstallRoute without linking to it")
+                current_artifact["downloadUrl"] = PUBLIC_DOWNLOAD_ORIGIN + match.group(1)
+            else:
+                match = re.fullmatch(r"Download: \[[^\]]+\]\(([^)]+)\)", body)
+                if not match:
+                    raise ValueError(f"DOWNLOAD.md could not parse download URL from {body!r}")
+                current_artifact["downloadUrl"] = match.group(1).strip()
             continue
         if body.startswith("File: "):
             if current_artifact is None:
@@ -350,16 +366,8 @@ def _verify_download_artifacts(
     review_required: bool = False,
 ) -> None:
     if review_required:
-        for forbidden in (
-            "Download: [Open download]",
-            "Access: Public download.",
-            "downloads are posted",
-        ):
-            if forbidden.casefold() in download_text.casefold():
-                raise ValueError(
-                    f"DOWNLOAD.md review-required copy exposes an availability claim: {forbidden!r}"
-                )
-    docs_artifacts = _parse_download_artifacts(download_text)
+        verify_review_snapshot_copy("DOWNLOAD.md", download_text)
+    docs_artifacts = _parse_download_artifacts(download_text, review_required=review_required)
     sha_lines = _parse_sha256_lines(download_text)
     documented_artifact_ids: set[str] = set()
     authority_by_id = {
@@ -588,10 +596,17 @@ def main(argv: list[str] | None = None) -> int:
     _require_contains("DOWNLOAD.md", download_text, expected_shelf_truth)
     _require_contains("STATUS.md", status_text, expected_shelf_truth)
     _require_contains("STATUS.md", status_text, expected_architecture_line)
+    if review_required:
+        verify_review_snapshot_copy("STATUS.md", status_text)
+        for name, content in (("DOWNLOAD.md", download_text), ("STATUS.md", status_text)):
+            verify_review_snapshot_section(name, content, (expected_shelf_truth,))
     if missing_platforms:
         _require_contains("STATUS.md", status_text, expected_missing_line)
     if "macOS" in missing_platforms:
-        _require_contains("DOWNLOAD.md", download_text, "There is no public macOS download today.")
+        _require_contains(
+            "DOWNLOAD.md", download_text,
+            REVIEW_MACOS_ABSENCE_LINE if review_required else "There is no public macOS download today.",
+        )
 
     print("public_downloads_match_registry:ok")
     return 0

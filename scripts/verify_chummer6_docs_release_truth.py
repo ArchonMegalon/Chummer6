@@ -16,6 +16,12 @@ try:
         ALLOWED_RELEASE_DECISION_STATUSES,
         CANONICAL_RELEASE_CHANNEL_SOURCE,
     )
+    from public_guide_review_copy import (
+        BOUND_REVIEW_README_STATUS_LINE,
+        verify_review_availability,
+        verify_review_snapshot_copy,
+        verify_review_snapshot_section,
+    )
 except ModuleNotFoundError:  # Imported as scripts.verify_chummer6_docs_release_truth in tests.
     from scripts.materialize_public_release_truth_packet import (
         document_release_status_lines,
@@ -24,6 +30,12 @@ except ModuleNotFoundError:  # Imported as scripts.verify_chummer6_docs_release_
     from scripts.public_release_authority import (
         ALLOWED_RELEASE_DECISION_STATUSES,
         CANONICAL_RELEASE_CHANNEL_SOURCE,
+    )
+    from scripts.public_guide_review_copy import (
+        BOUND_REVIEW_README_STATUS_LINE,
+        verify_review_availability,
+        verify_review_snapshot_copy,
+        verify_review_snapshot_section,
     )
 
 
@@ -47,13 +59,24 @@ def _require_contains(name: str, haystack: str, needle: str) -> None:
 
 
 def _verify_readme_release_status(readme: str, packet: dict[str, object], decision_status: str) -> None:
-    expected = readme_release_status_line(decision_status, str(packet.get("shelf_truth_line") or ""))
+    packet_projection = readme_release_status_line(decision_status, str(packet.get("shelf_truth_line") or ""))
     # Older packets have no entry-page projection. Derive it from the same
     # checked decision and shelf facts rather than trusting an optional field.
-    if "readme_status_line" in packet and packet["readme_status_line"] != expected:
+    if "readme_status_line" in packet and packet["readme_status_line"] != packet_projection:
         raise ValueError("release truth packet README status drifted from its release decision")
+    # The reviewed packet remains immutable. Its historical projection is not a
+    # live availability assertion; only the bound guide gets the index referral.
+    authority = packet.get("authority")
+    bound_review = (
+        decision_status == "review_required"
+        and isinstance(authority, dict)
+        and str(authority.get("releaseDecisionStatus") or "").strip() == decision_status
+    )
+    expected = BOUND_REVIEW_README_STATUS_LINE if bound_review else packet_projection
     _require_contains("README.md", readme, expected)
-    if readme.casefold().count(expected.casefold()) != 1:
+    if readme.casefold().count(expected.casefold()) != 1 or (
+        bound_review and readme.splitlines().count(expected) != 1
+    ):
         raise ValueError("README.md must contain one release status")
     for field in (
         "shelf_truth_line", "short_release_summary", "desktop_pick_line",
@@ -66,18 +89,18 @@ def _verify_readme_release_status(readme: str, packet: dict[str, object], decisi
     for stale_status in (
         "release review required", "release review is required", "release review is open",
         "downloads are on hold", "download handoff", "public availability claims remain paused",
-        "no release shelf is claimed",
+        "no release shelf is claimed", "release is under review", "separately listed previews",
     ):
         if stale_status in remaining_copy:
             raise ValueError(f"README.md contains stale or repeated release status: {stale_status}")
-    if decision_status != "review_required" and any(
+    if any(
         marker in remaining_copy
         for marker in (
             "downloads are posted", "downloads are available", "preview downloads are visible",
             "no public downloads", "no public desktop download", "release is published", "downloads start on",
         )
     ):
-        raise ValueError("README.md contains stale or repeated download availability")
+        raise ValueError("README.md contains stale or repeated download availability claim")
     if FORBIDDEN_GITHUB_RELEASES_LINK.search(readme):
         raise ValueError("README.md reintroduced GitHub release acquisition wording")
     if decision_status != "stable_ready" and re.search(
@@ -89,15 +112,18 @@ def _verify_readme_release_status(readme: str, packet: dict[str, object], decisi
     ):
         raise ValueError("review-required README.md exposes an availability claim")
     if decision_status == "review_required" and re.search(
-        r"\]\(\s*https?://chummer\.run/downloads\b", readme, re.IGNORECASE
+        r"https?://chummer\.run/downloads\b", readme, re.IGNORECASE
     ):
         raise ValueError("review-required README.md exposes a download handoff")
+    if decision_status == "review_required":
+        verify_review_availability("README.md", remaining_copy)
 
 
 def _verify_review_publication_copy(
     name: str, content: str, expected_lines: tuple[str, ...],
 ) -> None:
     expected = {line.removeprefix("- ") for line in expected_lines}
+    seen: set[str] = set()
     for raw_line in content.splitlines():
         line = re.sub(r"^[-*+]\s+", "", raw_line.strip())
         if line.casefold().startswith((
@@ -106,6 +132,10 @@ def _verify_review_publication_copy(
             "product preview approval:",
         )) and line not in expected:
             raise ValueError(f"review-required {name} has conflicting publication status: {line!r}")
+        if line in expected:
+            if line in seen:
+                raise ValueError(f"review-required {name} has repeated publication status: {line!r}")
+            seen.add(line)
 
 
 def _verify_registry_alignment(
@@ -159,7 +189,7 @@ def _review_download_opening(available_platforms: list[str]) -> str:
             f"{_english_join(available_platforms)} artifact metadata is listed for review on "
             "`chummer.run`; download handoff is withheld."
         )
-    return "No public desktop download is listed while release review is open."
+    return "No public desktop download is listed in this reviewed snapshot."
 
 
 def _missing_installer_line(missing_platforms: list[str]) -> str:
@@ -191,6 +221,7 @@ def _verify_document_content() -> None:
     download = _load_text(DOWNLOAD_PATH)
     migration = _load_text(MIGRATION_PATH)
     current_status = _load_text(REPO_ROOT / "NOW" / "current-status.md")
+    help_text = _load_text(REPO_ROOT / "HELP.md") if review_required else ""
 
     _verify_readme_release_status(readme, packet, authority_decision_status)
     if "honest pitch" not in readme or "Start here if you just want the answer" not in readme:
@@ -273,8 +304,13 @@ def _verify_document_content() -> None:
         for name, content in (
             ("README.md", readme), ("STATUS.md", status), ("DOWNLOAD.md", download),
             ("FROM_CHUMMER5A_TO_CHUMMER6.md", migration), ("NOW/current-status.md", current_status),
+            ("HELP.md", help_text),
         ):
             _verify_review_publication_copy(name, content, publication_lines)
+            if name != "README.md":
+                verify_review_snapshot_copy(name, content)
+            if name in {"STATUS.md", "DOWNLOAD.md", "NOW/current-status.md"}:
+                verify_review_snapshot_section(name, content, publication_lines)
         if not review_banner:
             raise ValueError("review_required release truth packet must carry an explicit review banner")
         for name, content in (
@@ -283,20 +319,6 @@ def _verify_document_content() -> None:
             ("NOW/current-status.md", current_status),
         ):
             _require_contains(name, content, review_banner)
-        combined_review_copy = "\n".join(
-            [readme, status, download, migration, current_status]
-        ).casefold()
-        for forbidden in (
-            "downloads are posted",
-            "downloads start on",
-            "today you can try the current builds",
-            "download: [open download]",
-            "access: public download",
-        ):
-            if forbidden in combined_review_copy:
-                raise ValueError(
-                    f"review-required public docs expose an availability claim: {forbidden!r}"
-                )
         _require_contains(
             "FROM_CHUMMER5A_TO_CHUMMER6.md",
             migration,

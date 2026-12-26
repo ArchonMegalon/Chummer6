@@ -1,5 +1,7 @@
 # From Chummer5a to Chummer6
 
+> This guide describes a reviewed snapshot. For separately listed previews and their checksums, use [official downloads](https://chummer.run/downloads). Always match the checksum to the exact build.
+
 This page is for Chummer5a users who want the blunt answer: what still feels familiar, what gets better, and whether now is the right time to switch.
 
 ## What will feel familiar
@@ -23,25 +25,25 @@ This page is for Chummer5a users who want the blunt answer: what still feels fam
 | Come back after a bad install, lost device, or broken update | Recovery, download, and help are treated as product work instead of an afterthought. |
 | Check whether the current release fits your platform | The status page, download shelf, and help page are meant to answer that directly. |
 
-## What is still rough
+## Reviewed snapshot boundary
 
 - Linux and Windows artifact metadata is listed for review; download handoff is withheld.
 - Release review is required. Stable and gold claims remain paused until the immutable authority and public pages converge.
 - If you rely on macOS as your main platform, wait before switching full time.
 - Desktop artifact metadata is recorded for Linux and Windows; this is not a download-availability claim.
-- No release shelf is claimed until immutable authority and public-route convergence are complete.
+- This reviewed snapshot does not authorize a release handoff.
 
-## Should you switch today?
+## Should you switch based on this snapshot?
 
 - Do not switch based on this guide yet; artifact metadata is inspectable, but download handoff remains withheld.
 
-### If your platform is on the current download shelf
+### If your platform is in this reviewed snapshot
 
-- Artifact metadata is visible, but no desktop download handoff is approved in this guide yet.
+- Artifact metadata is visible, but no desktop download handoff is approved by this snapshot.
 
-### If your platform is outside the current download shelf
+### If your platform is outside this reviewed snapshot
 
-- Keep your current setup until that platform has its own promoted installer and runtime evidence.
+- Assess separately listed previews and their limitations before changing a working setup.
 
 ### If you need a settled replacement this week
 

@@ -4,10 +4,10 @@ Pick the next step.
 
 ## Download and install status
 
-Release review is required. Artifact metadata may remain inspectable, but this guide does not claim that an installer or package is currently available.
+Release review is required for this guide's snapshot. Its artifact metadata does not authorize an installer handoff.
 
-- Check Download for the current review status; listed routes may stay withheld until authority and public delivery converge.
-- Keep an existing working install while the immutable Registry authority and public pages converge.
+- See the download guide for the status of the reviewed packages.
+- Keep your working installation until you have verified a replacement.
 - Contact support if you need help with a package you already have.
 
 ## Account
