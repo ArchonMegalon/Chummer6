@@ -141,6 +141,46 @@ class PublicReleaseTruthPacketTests(unittest.TestCase):
         self.assertNotIn("Windows", packet["missing_platforms"])
         self.assertEqual(packet["release_posture"], "stable_ready")
 
+    def test_review_document_status_qualifies_legacy_publication_facts(self) -> None:
+        snapshot = authority()
+        snapshot["releaseDecisionStatus"] = "review_required"
+        packet = self.build(release_payload(), snapshot)
+        for field in (
+            "candidate_metadata_status", "candidate_metadata_published_at",
+            "candidate_metadata_published_line", "artifact_review_status",
+            "public_download_handoff_status", "product_preview_approval_status",
+        ):
+            packet.pop(field)
+
+        self.assertEqual(packet["release_status"], "Published")
+        self.assertEqual(packet["published_line"], "Published: July 11, 2026 at 16:49 UTC.")
+        self.assertEqual(MODULE.document_release_status_lines(packet, "review_required"), (
+            "- Candidate metadata published: July 11, 2026 at 16:49 UTC.",
+            "- Candidate metadata: Published.",
+            "- Artifact review: Under review.",
+            "- Public download handoff: Withheld.",
+            "- Product preview approval: Not granted.",
+        ))
+
+    def test_review_document_status_rejects_conflicting_packet_projections(self) -> None:
+        snapshot = authority()
+        snapshot["releaseDecisionStatus"] = "review_required"
+        original = self.build(release_payload(), snapshot)
+        for field, value in (
+            ("candidate_metadata_status", "not_published"),
+            ("candidate_metadata_published_at", "July 10, 2026 at 16:49 UTC"),
+            ("candidate_metadata_published_line", "Candidate metadata published: July 10, 2026 at 16:49 UTC."),
+            ("artifact_review_status", "passed"),
+            ("public_download_handoff_status", "enabled"),
+            ("product_preview_approval_status", "granted"),
+            ("published_line", "Published: July 10, 2026 at 16:49 UTC."),
+        ):
+            with self.subTest(field=field):
+                packet = copy.deepcopy(original)
+                packet[field] = value
+                with self.assertRaisesRegex(ValueError, "drifted"):
+                    MODULE.document_release_status_lines(packet, "review_required")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,11 +8,19 @@ import subprocess
 from pathlib import Path
 
 try:
+    from materialize_public_release_truth_packet import (
+        document_release_status_lines,
+        readme_release_status_line,
+    )
     from public_release_authority import (
         ALLOWED_RELEASE_DECISION_STATUSES,
         CANONICAL_RELEASE_CHANNEL_SOURCE,
     )
 except ModuleNotFoundError:  # Imported as scripts.verify_chummer6_docs_release_truth in tests.
+    from scripts.materialize_public_release_truth_packet import (
+        document_release_status_lines,
+        readme_release_status_line,
+    )
     from scripts.public_release_authority import (
         ALLOWED_RELEASE_DECISION_STATUSES,
         CANONICAL_RELEASE_CHANNEL_SOURCE,
@@ -36,6 +44,68 @@ def _load_text(path: Path) -> str:
 def _require_contains(name: str, haystack: str, needle: str) -> None:
     if needle and needle not in haystack:
         raise ValueError(f"{name} is missing required release-status line: {needle!r}")
+
+
+def _verify_readme_release_status(readme: str, packet: dict[str, object], decision_status: str) -> None:
+    expected = readme_release_status_line(decision_status, str(packet.get("shelf_truth_line") or ""))
+    # Older packets have no entry-page projection. Derive it from the same
+    # checked decision and shelf facts rather than trusting an optional field.
+    if "readme_status_line" in packet and packet["readme_status_line"] != expected:
+        raise ValueError("release truth packet README status drifted from its release decision")
+    _require_contains("README.md", readme, expected)
+    if readme.casefold().count(expected.casefold()) != 1:
+        raise ValueError("README.md must contain one release status")
+    for field in (
+        "shelf_truth_line", "short_release_summary", "desktop_pick_line",
+        "review_required_banner", "quality_gap_line", "architecture_scope_line",
+    ):
+        detail = str(packet.get(field) or "").strip()
+        if detail and detail != expected and detail.casefold() in readme.casefold():
+            raise ValueError(f"README.md repeats detailed release copy from {field}")
+    remaining_copy = readme.replace(expected, "", 1).casefold()
+    for stale_status in (
+        "release review required", "release review is required", "release review is open",
+        "downloads are on hold", "download handoff", "public availability claims remain paused",
+        "no release shelf is claimed",
+    ):
+        if stale_status in remaining_copy:
+            raise ValueError(f"README.md contains stale or repeated release status: {stale_status}")
+    if decision_status != "review_required" and any(
+        marker in remaining_copy
+        for marker in (
+            "downloads are posted", "downloads are available", "preview downloads are visible",
+            "no public downloads", "no public desktop download", "release is published", "downloads start on",
+        )
+    ):
+        raise ValueError("README.md contains stale or repeated download availability")
+    if FORBIDDEN_GITHUB_RELEASES_LINK.search(readme):
+        raise ValueError("README.md reintroduced GitHub release acquisition wording")
+    if decision_status != "stable_ready" and re.search(
+        r"\b(?:gold-supported|stable-ready) release\b", remaining_copy
+    ):
+        raise ValueError("README.md gold-supported copy requires stable_ready authority")
+    if decision_status == "review_required" and any(
+        marker in remaining_copy for marker in ("downloads are available", "preview-ready release")
+    ):
+        raise ValueError("review-required README.md exposes an availability claim")
+    if decision_status == "review_required" and re.search(
+        r"\]\(\s*https?://chummer\.run/downloads\b", readme, re.IGNORECASE
+    ):
+        raise ValueError("review-required README.md exposes a download handoff")
+
+
+def _verify_review_publication_copy(
+    name: str, content: str, expected_lines: tuple[str, ...],
+) -> None:
+    expected = {line.removeprefix("- ") for line in expected_lines}
+    for raw_line in content.splitlines():
+        line = re.sub(r"^[-*+]\s+", "", raw_line.strip())
+        if line.casefold().startswith((
+            "published:", "release status:", "candidate metadata published:",
+            "candidate metadata:", "artifact review:", "public download handoff:",
+            "product preview approval:",
+        )) and line not in expected:
+            raise ValueError(f"review-required {name} has conflicting publication status: {line!r}")
 
 
 def _verify_registry_alignment(
@@ -122,15 +192,7 @@ def _verify_document_content() -> None:
     migration = _load_text(MIGRATION_PATH)
     current_status = _load_text(REPO_ROOT / "NOW" / "current-status.md")
 
-    _require_contains("README.md", readme, str(packet.get("shelf_truth_line") or ""))
-    expected_short_release_summary = (
-        "Release review is required. Inspect the recorded artifact metadata, but do not rely on "
-        "a download route until public delivery converges."
-        if review_required
-        else str(packet.get("short_release_summary") or "")
-    )
-    _require_contains("README.md", readme, expected_short_release_summary)
-    _require_contains("README.md", readme, str(packet.get("desktop_pick_line") or ""))
+    _verify_readme_release_status(readme, packet, authority_decision_status)
     if "honest pitch" not in readme or "Start here if you just want the answer" not in readme:
         raise ValueError("README.md lost the human first-answer framing")
 
@@ -168,12 +230,14 @@ def _verify_document_content() -> None:
             raise ValueError(f"macos_source_build_contract lost required flag: {field_name}")
 
     _require_contains("STATUS.md", status, str(packet.get("shelf_truth_line") or ""))
-    release_status = str(packet.get("release_status") or "").strip()
-    published_line = str(packet.get("published_line") or "").strip()
-    if published_line:
-        _require_contains("STATUS.md", status, published_line)
-    if release_status:
-        _require_contains("STATUS.md", status, f"- Release status: {release_status}.")
+    publication_lines = document_release_status_lines(packet, authority_decision_status)
+    for name, content in (
+        ("STATUS.md", status),
+        ("NOW/current-status.md", current_status),
+        ("DOWNLOAD.md", download),
+    ):
+        for line in publication_lines:
+            _require_contains(name, content, line)
     missing_installer_lane_line = str(packet.get("missing_installer_lane_line") or "").strip()
     architecture_scope_line = str(packet.get("architecture_scope_line") or "").strip()
     missing_platforms = list(packet.get("missing_platforms") or [])
@@ -184,10 +248,6 @@ def _verify_document_content() -> None:
         _require_contains("NOW/current-status.md", current_status, architecture_scope_line)
 
     _require_contains("NOW/current-status.md", current_status, str(packet.get("shelf_truth_line") or ""))
-    if published_line:
-        _require_contains("NOW/current-status.md", current_status, published_line)
-    if release_status:
-        _require_contains("NOW/current-status.md", current_status, f"- Release status: {release_status}.")
     _require_contains("NOW/current-status.md", current_status, str(packet.get("release_verification_summary") or ""))
     _require_contains("NOW/current-status.md", current_status, str(packet.get("known_issue_summary") or ""))
 
@@ -205,15 +265,16 @@ def _verify_document_content() -> None:
         raise ValueError("DOWNLOAD.md lost the chummer.run download authority")
     if FORBIDDEN_GITHUB_RELEASES_LINK.search(download):
         raise ValueError("DOWNLOAD.md reintroduced GitHub release acquisition wording")
-    if published_line:
-        _require_contains("DOWNLOAD.md", download, published_line)
-    if release_status:
-        _require_contains("DOWNLOAD.md", download, f"- Release status: {release_status}.")
     _require_contains("DOWNLOAD.md", download, str(packet.get("shelf_truth_line") or ""))
     _require_contains("DOWNLOAD.md", download, str(packet.get("release_verification_summary") or ""))
     _require_contains("DOWNLOAD.md", download, str(packet.get("known_issue_summary") or ""))
     review_banner = str(packet.get("review_required_banner") or "").strip()
     if review_required:
+        for name, content in (
+            ("README.md", readme), ("STATUS.md", status), ("DOWNLOAD.md", download),
+            ("FROM_CHUMMER5A_TO_CHUMMER6.md", migration), ("NOW/current-status.md", current_status),
+        ):
+            _verify_review_publication_copy(name, content, publication_lines)
         if not review_banner:
             raise ValueError("review_required release truth packet must carry an explicit review banner")
         for name, content in (

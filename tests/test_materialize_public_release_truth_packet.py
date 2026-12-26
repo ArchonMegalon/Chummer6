@@ -81,6 +81,7 @@ def test_stable_snapshot_materializes_one_normalized_gold_projection() -> None:
     assert packet["artifact_review_status"] == "passed"
     assert packet["public_download_handoff_status"] == "enabled"
     assert packet["product_preview_approval_status"] == "granted"
+    assert packet["readme_status_line"] == "Linux and Windows downloads are posted."
     assert packet["generated_from"] == MODULE.CANONICAL_RELEASE_CHANNEL_SOURCE
     assert packet["served_mirror"] == MODULE.CANONICAL_RELEASE_CHANNEL_SOURCE
 
@@ -153,6 +154,7 @@ def test_review_required_packet_lists_metadata_without_claiming_download_access(
         "Desktop artifact metadata is recorded for Linux and Windows; this is not a download-availability claim."
     )
     assert "no download handoff is offered" in packet["desktop_pick_line"]
+    assert packet["readme_status_line"] == "Public downloads are on hold while release review is open."
     public_copy = " ".join(
         str(packet[key])
         for key in ("architecture_scope_line", "desktop_pick_line", "shelf_truth_line")
@@ -176,6 +178,36 @@ def test_source_lock_authority_projection_excludes_build_proof() -> None:
     assert "artifact_build_proof" in authority_lock["does_not_assert"]
     assert "linux_source_build_gate" not in authority_lock
     assert "macos_source_build_contract" not in authority_lock
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("published", [False, True])
+def test_review_document_status_preserves_metadata_status_and_date(
+    tmp_path: Path, legacy: bool, published: bool,
+) -> None:
+    fixture = write_authority_fixture(tmp_path, decision_status="review_required")
+    resolved = _resolve(fixture)
+    payload = copy.deepcopy(resolved.release_payload)
+    payload["releaseStatus"] = "published" if published else "unpublished"
+    packet = MODULE.build_packet(
+        payload, _linux_gate(), _macos_contract(),
+        resolved.authority, resolved.authority_source, resolved.served_mirror,
+    )
+    if legacy:
+        for field in (
+            "candidate_metadata_status", "candidate_metadata_published_at",
+            "candidate_metadata_published_line", "artifact_review_status",
+            "public_download_handoff_status", "product_preview_approval_status",
+        ):
+            packet.pop(field)
+
+    assert MODULE.document_release_status_lines(packet, "review_required") == (
+        *(("- Candidate metadata published: July 18, 2026 at 12:00 UTC.",) if published else ()),
+        "- Candidate metadata: Published." if published else "- Candidate metadata: Not published.",
+        "- Artifact review: Under review.",
+        "- Public download handoff: Withheld.",
+        "- Product preview approval: Not granted.",
+    )
 
 
 def test_canonical_output_requires_all_immutable_authority_flags(tmp_path: Path) -> None:
@@ -208,6 +240,7 @@ def test_checked_in_unbound_placeholder_is_explicitly_review_required(tmp_path: 
     assert packet["available_platforms"] == []
     assert packet["authority"]["artifacts"] == []
     assert packet["review_required_banner"].startswith("Release review required.")
+    assert packet["readme_status_line"] == "Public downloads are on hold while release review is open."
     public_copy = " ".join(
         str(packet[key])
         for key in (
@@ -228,6 +261,37 @@ def test_unbound_placeholder_is_forbidden_in_release_mode() -> None:
     with pytest.raises(SystemExit) as raised:
         MODULE.main(["--release", "--unbound-review-placeholder"])
     assert raised.value.code == 2
+
+
+@pytest.mark.parametrize("decision_status", ["preview_ready", "stable_ready"])
+@pytest.mark.parametrize("published", [True, False])
+def test_readme_status_preserves_the_available_shelf_without_extra_claims(
+    tmp_path: Path, decision_status: str, published: bool
+) -> None:
+    fixture = write_authority_fixture(tmp_path, decision_status=decision_status)
+    resolved = _resolve(fixture)
+    payload = copy.deepcopy(resolved.release_payload)
+    payload["releaseStatus"] = "published" if published else "unpublished"
+    packet = MODULE.build_packet(
+        payload, _linux_gate(), _macos_contract(),
+        resolved.authority, resolved.authority_source, resolved.served_mirror,
+    )
+    expected = (
+        "Linux and Windows downloads are posted." if published
+        else "Preview downloads are visible for Linux and Windows, but the main release is not published yet."
+    )
+    assert packet["readme_status_line"] == expected
+    assert packet["readme_status_line"] == packet["shelf_truth_line"]
+    assert ":" not in expected and ";" not in expected
+    assert MODULE.document_release_status_lines(packet, decision_status) == (
+        ("Published: July 18, 2026 at 12:00 UTC.", "- Release status: Published.")
+        if published else ("- Release status: Not currently published.",)
+    )
+
+
+def test_readme_status_rejects_an_unknown_decision_instead_of_claiming_downloads() -> None:
+    with pytest.raises(ValueError, match="known release decision"):
+        MODULE.readme_release_status_line("", "Linux and Windows downloads are posted.")
 
 
 def test_preview_snapshot_resolves_exact_siblings_and_repository_identity(tmp_path: Path) -> None:
@@ -823,6 +887,7 @@ def test_empty_review_required_shelf_is_valid_and_projects_no_platforms(tmp_path
     assert packet["phase_label"] == "Release review required"
     assert packet["review_required_banner"].startswith("Release review required.")
     assert packet["primary_head_by_platform"] == {}
+    assert packet["readme_status_line"] == "Public downloads are on hold while release review is open."
 
 
 def test_served_mirror_must_be_a_portable_absolute_https_url(tmp_path: Path) -> None:
