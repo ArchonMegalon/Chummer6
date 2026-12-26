@@ -14,7 +14,7 @@ The goal is to build correctly, explain clearly, run reliably, recover calmly, a
 
 ## What is real now
 
-Public downloads are on hold while release review is open.
+The release is under review. See the download information for separately listed previews and their limitations.
 
 - Help, contact, privacy, and terms pages are live.
 - More campaign-ledger depth and steadier desktop polish are still coming.

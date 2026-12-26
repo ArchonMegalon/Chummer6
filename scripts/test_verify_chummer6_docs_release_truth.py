@@ -4,7 +4,6 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -25,6 +24,19 @@ FIRST_IMPRESSION_SPEC = importlib.util.spec_from_file_location(
 assert FIRST_IMPRESSION_SPEC and FIRST_IMPRESSION_SPEC.loader
 FIRST_IMPRESSION = importlib.util.module_from_spec(FIRST_IMPRESSION_SPEC)
 FIRST_IMPRESSION_SPEC.loader.exec_module(FIRST_IMPRESSION)
+
+BOUND_REVIEW_README_LINE = (
+    "The release is under review. See the download information "
+    "for separately listed previews and their limitations."
+)
+SNAPSHOT_NOTICE = (
+    "> This guide describes a reviewed snapshot. For separately listed previews and their "
+    "checksums, use [official downloads](https://chummer.run/downloads). Always match the "
+    "checksum to the exact build."
+)
+REVIEW_PAGES = (
+    "DOWNLOAD.md", "STATUS.md", "NOW/current-status.md", "HELP.md", "FROM_CHUMMER5A_TO_CHUMMER6.md",
+)
 
 
 class DocsReleaseTruthVerifierTests(unittest.TestCase):
@@ -51,6 +63,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
     ) -> None:
         packet = {
             "authority": {"releaseDecisionStatus": decision_status},
+            "authority_binding_status": "bound",
             "release_decision_status": decision_status,
             "release_posture": decision_status,
             "shelf_truth_line": shelf_truth_line,
@@ -103,7 +116,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
                     "Build a Shadowrun runner.",
                     "If you are here to decide whether this is worth your time, the honest pitch is simple.",
                     "## Start here if you just want the answer",
-                    packet["readme_status_line"],
+                    BOUND_REVIEW_README_LINE if decision_status == "review_required" else packet["readme_status_line"],
                     "[Download information](DOWNLOAD.md)",
                     "[Status](STATUS.md)",
                     "[From Chummer5a to Chummer6](FROM_CHUMMER5A_TO_CHUMMER6.md)",
@@ -123,10 +136,15 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             if decision_status == "review_required"
             else [packet["published_line"], f"- Release status: {packet['release_status']}."]
         )
+        snapshot_rows = (
+            [SNAPSHOT_NOTICE, "## Reviewed candidate snapshot"]
+            if decision_status == "review_required" else []
+        )
         (root / "STATUS.md").write_text(
             "\n".join(
                 [
                     "# Status",
+                    *snapshot_rows,
                     *([review_banner] if review_banner else []),
                     *publication_rows,
                     packet["shelf_truth_line"],
@@ -140,6 +158,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             "\n".join(
                 [
                     "# Download",
+                    *snapshot_rows,
                     *([review_banner] if review_banner else []),
                     (
                         MODULE._review_download_opening(available_platforms)
@@ -162,6 +181,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             "\n".join(
                 [
                     "# Current status",
+                    *snapshot_rows,
                     *([review_banner] if review_banner else []),
                     *publication_rows,
                     packet["shelf_truth_line"],
@@ -174,11 +194,13 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
         )
         migration_rows = [
             "# From Chummer5a to Chummer6",
+            *snapshot_rows,
             migration_preview_line,
         ]
         if migration_wait_line:
             migration_rows.append(migration_wait_line)
         (root / "FROM_CHUMMER5A_TO_CHUMMER6.md").write_text("\n".join(migration_rows), encoding="utf-8")
+        (root / "HELP.md").write_text("\n".join(["# Help", *snapshot_rows]), encoding="utf-8")
 
     def _write_entry_fixture(self, root: Path, decision_status: str) -> None:
         review_required = decision_status == "review_required"
@@ -190,7 +212,10 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             ),
             available_platforms=["Windows", "Linux"],
             missing_platforms=[],
-            missing_installer_lane_line="Normal installers are available on every promised desktop platform.",
+            missing_installer_lane_line=(
+                "Desktop artifact metadata is recorded for the listed platforms."
+                if review_required else "Normal installers are available on every promised desktop platform."
+            ),
             architecture_scope_line="Desktop artifact metadata is recorded for Windows and Linux.",
             download_warning_line="Check the download information before switching.",
             migration_preview_line=(
@@ -214,7 +239,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
         ):
             MODULE._verify_document_content()
 
-    def test_concise_readme_accepts_withheld_preview_and_stable_states(self) -> None:
+    def test_concise_readme_accepts_bound_review_preview_and_stable_states(self) -> None:
         for decision in ("review_required", "preview_ready", "stable_ready"):
             with self.subTest(decision=decision), tempfile.TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
@@ -240,7 +265,10 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
                     )
                     readme_path = root / "README.md"
                     readme_path.write_text(
-                        readme_path.read_text(encoding="utf-8") + "\n" + packet[field], encoding="utf-8"
+                        readme_path.read_text(encoding="utf-8") + "\n" + (
+                            BOUND_REVIEW_README_LINE
+                            if decision == "review_required" and field == "readme_status_line" else packet[field]
+                        ), encoding="utf-8"
                     )
                     with self.assertRaisesRegex(ValueError, "one release status|repeats detailed release copy"):
                         self._verify_entry_fixture(root)
@@ -278,7 +306,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             readme_path = root / "README.md"
             readme_path.write_text(
                 readme_path.read_text(encoding="utf-8").replace(
-                    "Public downloads are on hold while release review is open.", packet["readme_status_line"]
+                    BOUND_REVIEW_README_LINE, packet["readme_status_line"]
                 ), encoding="utf-8"
             )
             with self.assertRaisesRegex(ValueError, "README status drifted"):
@@ -287,7 +315,13 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
     def test_review_readme_rejects_unsupported_availability_and_download_handoffs(self) -> None:
         for extra in (
             "Windows and Linux downloads are available.",
+            "Windows and Linux downloads are posted.",
+            "Preview downloads are visible for Windows.",
+            "No public downloads are posted right now.",
+            "Windows installers are now available.",
+            "Today you can try the current builds on Windows.",
             "[Download now](https://chummer.run/downloads)",
+            "https://chummer.run/downloads/install/another-build",
             "[Builds](https://github.com/ArchonMegalon/chummer6-ui/releases)",
             "Gold-supported release",
         ):
@@ -309,6 +343,112 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "stable_ready"):
                 self._verify_entry_fixture(root)
+
+    def test_bound_review_readme_requires_the_exact_new_line(self) -> None:
+        for replacement in (
+            "",
+            "Public downloads are on hold while release review is open.",
+            BOUND_REVIEW_README_LINE.replace("limitations", "availability"),
+            "The release is under review.",
+        ):
+            with self.subTest(copy=replacement), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                self._write_entry_fixture(root, "review_required")
+                readme = root / "README.md"
+                readme.write_text(
+                    readme.read_text(encoding="utf-8").replace(BOUND_REVIEW_README_LINE, replacement),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, "missing required"):
+                    self._verify_entry_fixture(root)
+
+    def test_bound_referral_does_not_change_the_unbound_readme_state(self) -> None:
+        legacy = "Public downloads are on hold while release review is open."
+        packet = {
+            "authority_binding_status": "unbound_review_placeholder",
+            "readme_status_line": legacy,
+        }
+        MODULE._verify_readme_release_status(legacy, packet, "review_required")
+        with self.assertRaisesRegex(ValueError, "missing required"):
+            MODULE._verify_readme_release_status(BOUND_REVIEW_README_LINE, packet, "review_required")
+
+    def test_placeholder_label_cannot_override_bound_review_readme_copy(self) -> None:
+        packet = {
+            "authority": {"releaseDecisionStatus": "review_required"},
+            "authority_binding_status": "unbound_review_placeholder",
+        }
+        with self.assertRaisesRegex(ValueError, "missing required"):
+            MODULE._verify_readme_release_status(
+                "Public downloads are on hold while release review is open.", packet, "review_required",
+            )
+
+    def test_review_pages_require_one_early_exact_snapshot_notice(self) -> None:
+        for relative in REVIEW_PAGES:
+            for mutation in (
+                "absent", "duplicate", "case_duplicate", "changed", "late", "after_section", "code", "comment",
+            ):
+                with self.subTest(page=relative, mutation=mutation), tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    self._write_entry_fixture(root, "review_required")
+                    path = root / relative
+                    content = path.read_text(encoding="utf-8")
+                    replacement = {
+                        "absent": "",
+                        "duplicate": SNAPSHOT_NOTICE + "\n" + SNAPSHOT_NOTICE,
+                        "case_duplicate": SNAPSHOT_NOTICE + "\n" + SNAPSHOT_NOTICE.upper(),
+                        "changed": SNAPSHOT_NOTICE.replace("the exact build", "any build"),
+                        "late": "\n" * 12 + SNAPSHOT_NOTICE,
+                        "after_section": "## Details\n" + SNAPSHOT_NOTICE,
+                        "code": "```text\n" + SNAPSHOT_NOTICE + "\n```",
+                        "comment": "<!--\n" + SNAPSHOT_NOTICE + "\n-->",
+                    }[mutation]
+                    path.write_text(content.replace(SNAPSHOT_NOTICE, replacement), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "snapshot notice"):
+                        self._verify_entry_fixture(root)
+
+    def test_review_candidate_facts_require_snapshot_sections(self) -> None:
+        for relative in ("DOWNLOAD.md", "STATUS.md", "NOW/current-status.md"):
+            with self.subTest(page=relative), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                self._write_entry_fixture(root, "review_required")
+                path = root / relative
+                path.write_text(
+                    path.read_text(encoding="utf-8").replace("## Reviewed candidate snapshot", "## Release review"),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, "outside a snapshot section"):
+                    self._verify_entry_fixture(root)
+
+    def test_review_pages_reject_current_availability_and_today_copy(self) -> None:
+        for relative in REVIEW_PAGES:
+            for extra in (
+                "## Today",
+                "There is no public macOS download today.",
+                "Windows downloads are now available.",
+                "Preview downloads are visible for Windows.",
+                "[Installer](https://chummer.run/downloads/install/another-build)",
+                "https://chummer.run/downloads/install/another-build",
+            ):
+                with self.subTest(page=relative, copy=extra), tempfile.TemporaryDirectory() as temp_dir:
+                    root = Path(temp_dir)
+                    self._write_entry_fixture(root, "review_required")
+                    path = root / relative
+                    path.write_text(path.read_text(encoding="utf-8") + "\n" + extra, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "today|availability claim|download handoff"):
+                        self._verify_entry_fixture(root)
+
+    def test_review_docs_reject_repeated_candidate_facts(self) -> None:
+        for relative in ("DOWNLOAD.md", "STATUS.md", "NOW/current-status.md"):
+            with self.subTest(page=relative), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                self._write_entry_fixture(root, "review_required")
+                path = root / relative
+                path.write_text(
+                    path.read_text(encoding="utf-8") + "\n- Public download handoff: Withheld.",
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, "repeated publication status"):
+                    self._verify_entry_fixture(root)
 
     def test_first_impression_rejects_duplicate_download_and_migration_routes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -333,19 +473,9 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
         self.assertIn("https://github.com/ArchonMegalon/chummer6-ui/issues", readme)
         self.assertIn("see why the numbers changed, and keep game night moving", readme)
 
-    def _copy_checkout_fixture(self, root: Path) -> dict[str, object]:
-        checkout = SCRIPT_PATH.parents[1]
-        for relative in (
-            "README.md", "STATUS.md", "DOWNLOAD.md", "NOW/current-status.md",
-            "FROM_CHUMMER5A_TO_CHUMMER6.md",
-        ):
-            destination = root / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(checkout / relative, destination)
+    def _write_review_fixture(self, root: Path) -> dict[str, object]:
+        self._write_entry_fixture(root, "review_required")
         packet_path = root / "CHUMMER6_PUBLIC_RELEASE_TRUTH_PACKET.generated.json"
-        shutil.copyfile(
-            checkout / ".guide-internal/receipts" / packet_path.name, packet_path,
-        )
         packet = json.loads(packet_path.read_text(encoding="utf-8"))
         self.assertEqual(packet["authority"]["releaseDecisionStatus"], "review_required")
         return packet
@@ -353,11 +483,8 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
     def test_checked_in_public_guide_matches_release_truth_packet(self) -> None:
         MODULE._verify_document_content()
 
-    def test_checked_in_review_docs_reject_false_publication_and_approval(self) -> None:
-        for relative in (
-            "README.md", "STATUS.md", "DOWNLOAD.md", "NOW/current-status.md",
-            "FROM_CHUMMER5A_TO_CHUMMER6.md",
-        ):
+    def test_review_docs_reject_false_publication_and_approval(self) -> None:
+        for relative in ("README.md", *REVIEW_PAGES):
             for claim in (
                 "- Release status: Published.",
                 "Published: August 11, 2026 at 4:00 UTC.",
@@ -368,18 +495,18 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
             ):
                 with self.subTest(page=relative, claim=claim), tempfile.TemporaryDirectory() as temp_dir:
                     root = Path(temp_dir)
-                    self._copy_checkout_fixture(root)
+                    self._write_review_fixture(root)
                     path = root / relative
                     path.write_text(path.read_text(encoding="utf-8") + "\n" + claim + "\n", encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, "conflicting publication status|stale or repeated"):
                         self._verify_entry_fixture(root)
 
-    def test_checked_in_review_docs_reject_stale_candidate_dates(self) -> None:
+    def test_review_docs_reject_stale_candidate_dates(self) -> None:
         for relative in ("STATUS.md", "DOWNLOAD.md", "NOW/current-status.md"):
             for append in (False, True):
                 with self.subTest(page=relative, append=append), tempfile.TemporaryDirectory() as temp_dir:
                     root = Path(temp_dir)
-                    packet = self._copy_checkout_fixture(root)
+                    packet = self._write_review_fixture(root)
                     path = root / relative
                     content = path.read_text(encoding="utf-8")
                     current_line = f"- Candidate metadata published: {packet['published_at']}."
@@ -463,7 +590,7 @@ class DocsReleaseTruthVerifierTests(unittest.TestCase):
                     "Desktop artifact metadata is recorded for Windows and Linux; "
                     "this is not a download-availability claim."
                 ),
-                download_warning_line="There is no public macOS download today.",
+                download_warning_line="There is no public macOS download in this reviewed snapshot.",
                 migration_preview_line=(
                     "Do not switch based on this guide yet; artifact metadata is inspectable, "
                     "but download handoff remains withheld."
